@@ -399,6 +399,63 @@ h2 {
   color: #7e93a5;
 }
 
+/* ---------- Config-driven content (logo, photos, page content) ----------
+   Every rule here applies only when a businesses row sets logo_url, media
+   or content. With those fields empty the page renders exactly as before. */
+
+.brand-logo { width: 34px; height: 34px; object-fit: contain; border-radius: 8px; }
+
+.hero-photo { background-size: cover; background-position: center; }
+.hero-photo::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(13, 27, 40, 0.55);
+}
+.hero-photo .container { position: relative; }
+
+.gallery-item {
+  margin: 0;
+  border-radius: var(--radius);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  background: var(--surface);
+}
+.gallery-item img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+
+.about-inner { display: grid; grid-template-columns: 1fr; gap: 24px; align-items: center; }
+.about-photo {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.about-copy p { margin: 0; color: var(--muted); }
+.about-copy .eyebrow { margin-bottom: 6px; }
+.about-copy p + p { margin-top: 10px; }
+
+.faq-list { display: grid; gap: 12px; max-width: 760px; }
+.faq-item {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  box-shadow: var(--shadow);
+}
+.faq-item summary {
+  font-weight: 700;
+  cursor: pointer;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+.faq-item p { margin: 10px 0 0; color: var(--muted); }
+
+.service-card .service-detail { margin-top: 10px; }
+
 /* ---------- Admin dashboard (behind the /admin auth gate) ---------- */
 body:has(.admin-header) { background: #f2f6f9; }
 .admin-main { padding-bottom: 48px; }
@@ -529,6 +586,7 @@ body:has(.admin-header) { background: #f2f6f9; }
 /* ---------- Tablet and up ---------- */
 @media (min-width: 640px) {
   .cards { grid-template-columns: repeat(2, 1fr); }
+  .gallery-grid { grid-template-columns: repeat(2, 1fr); }
   .trust-inner { grid-template-columns: repeat(2, 1fr); gap: 12px 24px; }
   .field-row { grid-template-columns: 1fr 1fr; }
   .request-form { padding: 30px 28px; }
@@ -539,6 +597,8 @@ body:has(.admin-header) { background: #f2f6f9; }
   .site-nav { display: flex; }
   .hero { padding: 96px 0 104px; }
   .cards { grid-template-columns: repeat(3, 1fr); }
+  .gallery-grid { grid-template-columns: repeat(3, 1fr); }
+  .about-inner { grid-template-columns: 1fr 1.2fr; gap: 44px; }
   .services-grid-5 .card:last-child { grid-column: 1 / -1; max-width: calc(66.6% - 11px); }
   .trust-inner { grid-template-columns: repeat(4, 1fr); }
   .request-inner { grid-template-columns: 1fr 1.1fr; align-items: start; gap: 44px; }

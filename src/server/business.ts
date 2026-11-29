@@ -11,9 +11,41 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
 import { sql } from "~/db";
-import type { LeadDTO, LeadStatus, PublicConfig } from "~/types";
+import type {
+  ContentConfig,
+  LeadDTO,
+  LeadStatus,
+  MediaConfig,
+  PublicConfig,
+  SiteConfig,
+} from "~/types";
 
-export const BUSINESS_SLUG = "summit";
+/**
+ * The business slug this deployment serves comes from the `BUSINESS_SLUG`
+ * environment variable, defaulting to the master template ("summit"). Read at
+ * call time so a runtime env change applies without a rebuild; a deployment
+ * that sets it still serves exactly one business — a customer copy is created
+ * with `duplicateBusiness()` (or the Phase 3 export seed), never auto-seeded.
+ */
+export const DEFAULT_BUSINESS_SLUG = "summit";
+
+const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
+
+export function isBusinessSlug(value: string): boolean {
+  return SLUG_PATTERN.test(value);
+}
+
+export function getBusinessSlug(): string {
+  const raw = (process.env.BUSINESS_SLUG ?? "").trim().toLowerCase();
+  if (raw === "") return DEFAULT_BUSINESS_SLUG;
+  if (!SLUG_PATTERN.test(raw)) {
+    console.error(
+      `BUSINESS_SLUG "${raw}" is not a valid slug — falling back to "${DEFAULT_BUSINESS_SLUG}".`
+    );
+    return DEFAULT_BUSINESS_SLUG;
+  }
+  return raw;
+}
 
 /** Columns of `businesses` this app reads. */
 export type BusinessRow = {
@@ -36,6 +68,11 @@ export type BusinessRow = {
   testimonials_are_samples: boolean;
   admin_user: string;
   admin_password_hash: string | null;
+  logo_url: string | null;
+  media: unknown;
+  content: unknown;
+  template_version: string | null;
+  status: string | null;
 };
 
 // ---- Password hashing (scrypt, salt stored with the hash) ----------------
@@ -97,6 +134,12 @@ async function init(): Promise<void> {
     testimonials_are_samples boolean not null default true,
     admin_user text not null default 'admin',
     admin_password_hash text,
+    logo_url text,
+    media jsonb not null default '{}',
+    content jsonb not null default '{}',
+    template_version text not null default 'v1',
+    status text not null default 'demo'
+      check (status in ('demo','draft','live','archived')),
     created_at timestamptz not null default now()
   )`;
   await s`create table if not exists leads (
@@ -115,13 +158,30 @@ async function init(): Promise<void> {
   await s`create index if not exists leads_business_created_idx
     on leads (business_id, created_at desc)`;
 
-  // Seed the demo business once (insert only if the slug is absent).
+  // Additive migration for databases created before Phase 1: every addition is
+  // nullable or carries a default, so existing rows (and their leads) keep
+  // their stored values byte-for-byte.
+  await s`alter table businesses add column if not exists logo_url text`;
+  await s`alter table businesses add column if not exists media jsonb not null default '{}'`;
+  await s`alter table businesses add column if not exists content jsonb not null default '{}'`;
+  await s`alter table businesses add column if not exists template_version text not null default 'v1'`;
+  await s`alter table businesses add column if not exists status text not null default 'demo'`;
+  await s`do $$ begin
+    if not exists (select 1 from pg_constraint where conname = 'businesses_status_check') then
+      alter table businesses add constraint businesses_status_check
+        check (status in ('demo','draft','live','archived'));
+    end if;
+  end $$`;
+
+  // Seed the master template demo business once (insert only if the slug is
+  // absent, and only for the default slug — other slugs arrive through
+  // duplicateBusiness() or an export seed, never by cloning Summit's config).
   const existing = (await s`
-    select id, admin_password_hash from businesses where slug = ${BUSINESS_SLUG}`) as {
+    select id, admin_password_hash from businesses where slug = ${getBusinessSlug()}`) as {
     id: number;
     admin_password_hash: string | null;
   }[];
-  if (existing.length === 0) {
+  if (existing.length === 0 && getBusinessSlug() === DEFAULT_BUSINESS_SLUG) {
     const seed = seedBusinessValues();
     await s`insert into businesses
         (slug, name, short_name, tagline, hero_headline, hero_subhead,
@@ -154,7 +214,7 @@ async function init(): Promise<void> {
 /** Seed values, verbatim from the Express app's config/business.json. */
 function seedBusinessValues() {
   return {
-    slug: BUSINESS_SLUG,
+    slug: getBusinessSlug(),
     name: "Summit Heating & Air",
     short_name: "Summit",
     tagline: "Honest work, warm homes, cool summers.",
@@ -228,9 +288,12 @@ function seedBusinessValues() {
 /** The one business this deployment serves, with schema/seed ensured. */
 export async function getBusiness(): Promise<BusinessRow> {
   await ensureReady();
-  const rows = (await sql()`select * from businesses where slug = ${BUSINESS_SLUG}`) as BusinessRow[];
+  const slug = getBusinessSlug();
+  const rows = (await sql()`select * from businesses where slug = ${slug}`) as BusinessRow[];
   if (rows.length === 0) {
-    throw new Error(`Business "${BUSINESS_SLUG}" is not seeded.`);
+    throw new Error(
+      `Business "${slug}" is not seeded. Seed it with duplicateBusiness() or the export seed — the master template auto-seeds only "${DEFAULT_BUSINESS_SLUG}".`
+    );
   }
   return rows[0];
 }
@@ -260,13 +323,100 @@ export function toPublicConfig(row: BusinessRow): PublicConfig {
   };
 }
 
+function asText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+/** Coerces the raw `media` jsonb into the typed shape the homepage renders. */
+export function readMedia(value: unknown): MediaConfig {
+  const src = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const gallery = (Array.isArray(src.gallery) ? src.gallery : [])
+    .map(asText)
+    .filter((v): v is string => v !== null)
+    .slice(0, 12);
+  return { hero: asText(src.hero), gallery, about: asText(src.about) };
+}
+
+/** Coerces the raw `content` jsonb into the typed shape the homepage renders. */
+export function readContent(value: unknown): ContentConfig {
+  const src = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const faq = (Array.isArray(src.faq) ? src.faq : [])
+    .filter(
+      (entry): entry is { q: string; a: string } =>
+        typeof entry === "object" &&
+        entry !== null &&
+        asText((entry as Record<string, unknown>).q) !== null &&
+        asText((entry as Record<string, unknown>).a) !== null
+    )
+    .map((entry) => ({ q: asText(entry.q) as string, a: asText(entry.a) as string }))
+    .slice(0, 20);
+  const ctaSrc = (typeof src.cta === "object" && src.cta !== null ? src.cta : {}) as Record<
+    string,
+    unknown
+  >;
+  const serviceDetails: Record<string, string> = {};
+  if (typeof src.serviceDetails === "object" && src.serviceDetails !== null) {
+    for (const [key, value] of Object.entries(src.serviceDetails)) {
+      const text = asText(value);
+      const name = asText(key);
+      if (text && name) serviceDetails[name] = text;
+    }
+  }
+  return {
+    about: asText(src.about),
+    faq,
+    cta: { primary: asText(ctaSrc.primary) },
+    footerText: asText(src.footerText),
+    serviceDetails,
+  };
+}
+
+/**
+ * The full site config, including the optional logo/media/content fields.
+ * The homepage renders from this; /api/config keeps serving toPublicConfig()
+ * so its shape never changes for existing businesses.
+ */
+export function toSiteConfig(row: BusinessRow): SiteConfig {
+  return {
+    ...toPublicConfig(row),
+    logoUrl: row.logo_url,
+    media: readMedia(row.media),
+    content: readContent(row.content),
+    templateVersion: row.template_version ?? "v1",
+    status: row.status ?? "demo",
+  };
+}
+
 // ---- Launch guard ---------------------------------------------------------
 // In demo mode the site says so everywhere. If a config flips to real mode
 // while placeholder details remain (fictional 555 phone, .example email, sample
-// reviews), the details are not really in yet — fail closed instead of serving
-// a real-looking site with demo content.
+// reviews, placeholder logo/photos/page content), the details are not really
+// in yet — fail closed instead of serving a real-looking site with demo content.
 
-function findRealModeBlockers(cfg: PublicConfig): string[] {
+/**
+ * Text that marks a logo/photo/copy field as not-yet-real. Deliberately narrow:
+ * real content must never trip it, while the common placeholder services
+ * (placehold.co, via.placeholder.com, lorem-ipsum fillers, "[insert …]" stubs)
+ * always do.
+ */
+const PLACEHOLDER_MARKERS = [
+  "placeholder",
+  "placehold",
+  "lorem ipsum",
+  "[insert",
+  "todo:",
+  "example.com",
+  "your-logo",
+  "your-photo",
+  "your-company",
+];
+
+function looksLikePlaceholder(value: string): boolean {
+  const lowered = value.toLowerCase();
+  return PLACEHOLDER_MARKERS.some((marker) => lowered.includes(marker));
+}
+
+function findRealModeBlockers(cfg: SiteConfig): string[] {
   const blockers: string[] = [];
   const displayDigits = (cfg.phoneDisplay ?? "").replace(/\D/g, "").replace(/^1/, "");
   if (displayDigits.startsWith("555")) {
@@ -283,6 +433,35 @@ function findRealModeBlockers(cfg: PublicConfig): string[] {
   if (cfg.testimonialsAreSamples === true) {
     blockers.push("testimonialsAreSamples is true — reviews are still sample content");
   }
+  if (cfg.logoUrl && looksLikePlaceholder(cfg.logoUrl)) {
+    blockers.push(`logo_url "${cfg.logoUrl}" looks like a placeholder image`);
+  }
+  const mediaFields: [string, string | null][] = [
+    ["media.hero", cfg.media.hero ?? null],
+    ["media.about", cfg.media.about ?? null],
+    ...cfg.media.gallery.map((url, i) => [`media.gallery[${i}]`, url] as [string, string]),
+  ];
+  for (const [field, value] of mediaFields) {
+    if (value && looksLikePlaceholder(value)) {
+      blockers.push(`${field} "${value}" looks like a placeholder image`);
+    }
+  }
+  const contentFields: [string, string | null][] = [
+    ["content.about", cfg.content.about ?? null],
+    ["content.footerText", cfg.content.footerText ?? null],
+    ["content.cta.primary", cfg.content.cta?.primary ?? null],
+    ...cfg.content.faq.flatMap((entry): [string, string][] => [
+      [`content.faq q "${entry.q}"`, entry.a],
+    ]),
+    ...Object.entries(cfg.content.serviceDetails).map(
+      ([service, text]) => [`content.serviceDetails["${service}"]`, text] as [string, string]
+    ),
+  ];
+  for (const [field, value] of contentFields) {
+    if (value && looksLikePlaceholder(value)) {
+      blockers.push(`${field} looks like placeholder copy`);
+    }
+  }
   return blockers;
 }
 
@@ -290,7 +469,7 @@ function findRealModeBlockers(cfg: PublicConfig): string[] {
  * Refuses to serve real (non-demo) mode while placeholder content remains.
  * Demo mode always serves. Call before rendering the page or serving config.
  */
-export function assertLaunchSafe(cfg: PublicConfig): void {
+export function assertLaunchSafe(cfg: SiteConfig): void {
   if (cfg.demoMode) return;
   const blockers = findRealModeBlockers(cfg);
   if (blockers.length > 0) {
@@ -301,23 +480,39 @@ export function assertLaunchSafe(cfg: PublicConfig): void {
     console.error("businesses row (set testimonials_are_samples = false once real");
     console.error("reviews are in), or set demo_mode back to true.");
     console.error("==================================================================");
-    throw new Error("LAUNCH_GUARD: placeholder content remains while demo_mode is false");
+    throw new Error(
+      `LAUNCH_GUARD: placeholder content remains while demo_mode is false — ${blockers.join("; ")}`
+    );
   }
 }
 
 /** Public config for this business, with the launch guard applied. */
 export async function getPublicConfig(): Promise<PublicConfig> {
-  const cfg = toPublicConfig(await getBusiness());
-  assertLaunchSafe(cfg);
-  return cfg;
+  const row = await getBusiness();
+  const site = toSiteConfig(row);
+  assertLaunchSafe(site);
+  // Rebuild from the row so /api/config keeps its exact historical key order.
+  return toPublicConfig(row);
+}
+
+/** Full site config (public config + logo/media/content), launch guard applied. */
+export async function getPublicSiteConfig(): Promise<SiteConfig> {
+  const site = toSiteConfig(await getBusiness());
+  assertLaunchSafe(site);
+  return site;
 }
 
 // ---- Admin authentication (HTTP Basic against the businesses row) ---------
 
-export async function authenticateAdmin(
-  request: Request
-): Promise<BusinessRow | null> {
-  const business = await getBusiness();
+/**
+ * Checks a request's Basic credentials against ONE business row. Every caller
+ * resolves the business it is allowed to touch first (this deployment's slug),
+ * so credentials stored for business A can never open business B's data.
+ */
+export async function authenticateBusiness(
+  request: Request,
+  business: BusinessRow
+): Promise<boolean> {
   const header = request.headers.get("authorization") ?? "";
   const match = /^Basic (.+)$/i.exec(header);
   if (match) {
@@ -332,10 +527,18 @@ export async function authenticateAdmin(
       const user = decoded.slice(0, idx);
       const pass = decoded.slice(idx + 1);
       if (user === business.admin_user && verifyPassword(business.admin_password_hash, pass)) {
-        return business;
+        return true;
       }
     }
   }
+  return false;
+}
+
+export async function authenticateAdmin(
+  request: Request
+): Promise<BusinessRow | null> {
+  const business = await getBusiness();
+  if (await authenticateBusiness(request, business)) return business;
   return null;
 }
 
@@ -348,6 +551,81 @@ export function unauthorizedResponse(): Response {
       "www-authenticate": 'Basic realm="admin", charset="UTF-8"',
     },
   });
+}
+
+// ---- Business duplication (master template → customer copy) ---------------
+
+export type DuplicateBusinessResult = {
+  /** The freshly created customer row. */
+  business: BusinessRow;
+  /** Admin username for the copy (carried over from the source row). */
+  adminUser: string;
+  /**
+   * The new admin password, shown once at creation time. Only its scrypt hash
+   * is stored — never persisted anywhere else, never copied into an export.
+   */
+  adminPassword: string;
+};
+
+function generateAdminPassword(): string {
+  // ~24-character URL-safe password from 18 random bytes. Fresh for every copy.
+  return randomBytes(18).toString("base64url");
+}
+
+/**
+ * Creates a customer copy of an existing business: the config columns are
+ * copied, the admin password is freshly generated (scrypt), demo_mode stays on
+ * and the row lands as a 'draft' — and NO leads are copied, ever. Leads belong
+ * to the business that collected them; each customer deployment then gets its
+ * own database via the Phase 3 export.
+ */
+export async function duplicateBusiness(
+  sourceSlug: string,
+  newSlug: string
+): Promise<DuplicateBusinessResult> {
+  const slug = newSlug.trim().toLowerCase();
+  if (!isBusinessSlug(slug)) {
+    throw new Error(`duplicateBusiness: "${newSlug}" is not a valid business slug.`);
+  }
+  if (slug === sourceSlug.trim().toLowerCase()) {
+    throw new Error("duplicateBusiness: the new slug must differ from the source slug.");
+  }
+
+  await ensureReady();
+  const s = sql();
+  const source = (await s`select * from businesses where slug = ${sourceSlug}`) as BusinessRow[];
+  if (source.length === 0) {
+    throw new Error(`duplicateBusiness: source business "${sourceSlug}" not found.`);
+  }
+  const src = source[0];
+  const clash = (await s`select id from businesses where slug = ${slug}`) as { id: number }[];
+  if (clash.length > 0) {
+    throw new Error(`duplicateBusiness: a business with slug "${slug}" already exists.`);
+  }
+
+  const adminPassword = generateAdminPassword();
+  const rows = (await s`insert into businesses
+      (slug, name, short_name, tagline, hero_headline, hero_subhead,
+       phone_display, phone_href, email, service_areas, services, trust,
+       testimonials, colors, logo_url, media, content, template_version,
+       demo_mode, testimonials_are_samples, status, admin_user, admin_password_hash)
+    values (${slug}, ${src.name}, ${src.short_name}, ${src.tagline},
+      ${src.hero_headline}, ${src.hero_subhead},
+      ${src.phone_display}, ${src.phone_href}, ${src.email},
+      ${JSON.stringify(asArray(src.service_areas))}::jsonb,
+      ${JSON.stringify(asArray(src.services))}::jsonb,
+      ${JSON.stringify(asArray(src.trust))}::jsonb,
+      ${JSON.stringify(asArray(src.testimonials))}::jsonb,
+      ${JSON.stringify(src.colors ?? {})}::jsonb,
+      ${src.logo_url},
+      ${JSON.stringify(src.media ?? {})}::jsonb,
+      ${JSON.stringify(src.content ?? {})}::jsonb,
+      ${src.template_version ?? "v1"},
+      true, ${src.testimonials_are_samples}, 'draft',
+      ${asText(src.admin_user) ?? "admin"}, ${hashPassword(adminPassword)})
+    returning *`) as BusinessRow[];
+
+  return { business: rows[0], adminUser: rows[0].admin_user, adminPassword };
 }
 
 // ---- Leads ----------------------------------------------------------------
