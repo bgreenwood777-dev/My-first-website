@@ -5,7 +5,7 @@ import {
   getBusiness,
   insertLead,
   listLeads,
-  toPublicConfig,
+  toSiteConfig,
   assertLaunchSafe,
   unauthorizedResponse,
 } from "~/server/business";
@@ -128,7 +128,7 @@ export const Route = createFileRoute("/api/leads")({
 
         try {
           const business = await getBusiness();
-          const config = toPublicConfig(business);
+          const config = toSiteConfig(business);
           assertLaunchSafe(config);
           if (!config.services.some((svc) => svc.title === service)) {
             return Response.json(

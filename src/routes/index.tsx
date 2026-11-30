@@ -2,11 +2,11 @@ import { createFileRoute } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 
-import { getPublicConfig } from "~/server/business";
-import type { PublicConfig } from "~/types";
+import { getPublicSiteConfig } from "~/server/business";
+import type { PublicConfig, SiteConfig } from "~/types";
 
-const loadConfig = createServerFn().handler(async (): Promise<PublicConfig> => {
-  return getPublicConfig();
+const loadConfig = createServerFn().handler(async (): Promise<SiteConfig> => {
+  return getPublicSiteConfig();
 });
 
 export const Route = createFileRoute("/")({
@@ -55,12 +55,18 @@ function Home() {
 
       <header className="site-header">
         <a className="brand" href="#top" aria-label="Home">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true">
-              <rect width="32" height="32" rx="7" className="mark-bg" />
-              <path d="M6 22l6-9 4 6 3-4 7 7z" className="mark-peak" />
-            </svg>
-          </span>
+          {cfg.logoUrl ? (
+            <span className="brand-mark" aria-hidden="true">
+              <img className="brand-logo" src={cfg.logoUrl} alt="" />
+            </span>
+          ) : (
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" width="34" height="34" aria-hidden="true">
+                <rect width="32" height="32" rx="7" className="mark-bg" />
+                <path d="M6 22l6-9 4 6 3-4 7 7z" className="mark-peak" />
+              </svg>
+            </span>
+          )}
           <span className="brand-name">{cfg.name}</span>
         </a>
         <nav className="site-nav" aria-label="Main">
@@ -72,13 +78,22 @@ function Home() {
       </header>
 
       <main id="top">
-        {/* Hero */}
-        <section className="hero">
+        {/* Hero — the photo background only renders when media.hero is set */}
+        <section
+          className={cfg.media.hero ? "hero hero-photo" : "hero"}
+          style={
+            cfg.media.hero
+              ? { backgroundImage: `url("${cfg.media.hero.replace(/"/g, "%22")}")` }
+              : undefined
+          }
+        >
           <div className="container hero-inner">
             <h1>{cfg.hero.headline}</h1>
             <p className="hero-sub">{cfg.hero.subhead}</p>
             <div className="hero-ctas">
-              <a className="btn btn-primary" href="#request">Get a Free Estimate</a>
+              <a className="btn btn-primary" href="#request">
+                {cfg.content.cta?.primary ?? "Get a Free Estimate"}
+              </a>
               <a className="btn btn-ghost" href={cfg.phoneHref}>{cfg.phoneDisplay}</a>
             </div>
           </div>
@@ -98,6 +113,9 @@ function Home() {
                   <div className="service-icon">{SERVICE_ICONS[i % SERVICE_ICONS.length]}</div>
                   <h3>{svc.title}</h3>
                   <p>{svc.blurb}</p>
+                  {cfg.content.serviceDetails[svc.title] && (
+                    <p className="service-detail">{cfg.content.serviceDetails[svc.title]}</p>
+                  )}
                 </article>
               ))}
             </div>
@@ -112,6 +130,46 @@ function Home() {
             ))}
           </div>
         </section>
+
+        {/* Photo gallery — only when media.gallery has photos */}
+        {cfg.media.gallery.length > 0 && (
+          <section className="section" id="gallery">
+            <div className="container">
+              <p className="eyebrow">Our work</p>
+              <h2>Recent Jobs</h2>
+              <div className="cards gallery-grid">
+                {cfg.media.gallery.map((src, i) => (
+                  <figure className="gallery-item" key={`${i}-${src}`}>
+                    <img src={src} alt={`Recent job ${i + 1}`} loading="lazy" />
+                  </figure>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* About — only when content.about or media.about is set */}
+        {(cfg.content.about || cfg.media.about) && (
+          <section className="section" id="about">
+            <div className="container about-inner">
+              {cfg.media.about && (
+                <img
+                  className="about-photo"
+                  src={cfg.media.about}
+                  alt={`About ${cfg.shortName ?? cfg.name}`}
+                  loading="lazy"
+                />
+              )}
+              {cfg.content.about && (
+                <div className="about-copy">
+                  <p className="eyebrow">About us</p>
+                  <h2>Why Homeowners Choose {cfg.shortName ?? cfg.name}</h2>
+                  <Paragraphs text={cfg.content.about} />
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Testimonials */}
         <section className="section section-alt" id="reviews">
@@ -139,12 +197,30 @@ function Home() {
           </div>
         </section>
 
+        {/* FAQ — only when content.faq has entries */}
+        {cfg.content.faq.length > 0 && (
+          <section className="section" id="faq">
+            <div className="container">
+              <p className="eyebrow">FAQ</p>
+              <h2>Common Questions</h2>
+              <div className="faq-list">
+                {cfg.content.faq.map((entry) => (
+                  <details className="faq-item" key={entry.q}>
+                    <summary>{entry.q}</summary>
+                    <p>{entry.a}</p>
+                  </details>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* Request service */}
         <section className="section" id="request">
           <div className="container request-inner">
             <div className="request-copy">
               <p className="eyebrow">Request service</p>
-              <h2>Get a Free Estimate</h2>
+              <h2>{cfg.content.cta?.primary ?? "Get a Free Estimate"}</h2>
               <p className="section-sub">
                 Tell us what you need and we'll call you back — usually within one business hour.
               </p>
@@ -164,7 +240,7 @@ function Home() {
         <div className="container footer-grid">
           <div>
             <p className="footer-brand">{cfg.name}</p>
-            <p className="footer-tag">{cfg.tagline}</p>
+            <p className="footer-tag">{cfg.content.footerText ?? cfg.tagline}</p>
             {cfg.demoMode && (
               <p className="demo-note">Demo website — sample business configuration.</p>
             )}
@@ -186,6 +262,23 @@ function Home() {
         </div>
       </footer>
     </div>
+  );
+}
+
+/* ---- Free-form page content helpers ---- */
+
+/** Renders an about body as paragraphs — blank line separated. */
+function Paragraphs({ text }: { text: string }) {
+  const paragraphs = text
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return (
+    <>
+      {paragraphs.map((p, i) => (
+        <p key={i}>{p}</p>
+      ))}
+    </>
   );
 }
 
