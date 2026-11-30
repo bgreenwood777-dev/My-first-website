@@ -11,6 +11,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import handler from "./dist/server/server.js";
+import {
+  checkInternalAccess,
+  internalNotFoundResponse,
+  internalUnauthorizedResponse,
+} from "./src/server/internal.ts";
 
 const fetchHandler = handler as {
   fetch: (request: Request) => Response | Promise<Response>;
@@ -39,7 +44,29 @@ export default async function vercelHandler(
   res: ServerResponse
 ): Promise<void> {
   try {
-    const webRes = await fetchHandler.fetch(toWebRequest(req));
+    const webReq = toWebRequest(req);
+    // The /internal dashboard is gated HERE, at the HTTP entry, so its
+    // fail-closed 404/401 cannot depend on SSR page-render status handling:
+    // without INTERNAL_ENABLED + INTERNAL_ADMIN_PASSWORD it does not exist —
+    // which is exactly the state a customer export ships in.
+    const { pathname } = new URL(webReq.url);
+    if (pathname === "/internal" || pathname.startsWith("/api/internal")) {
+      const access = checkInternalAccess(webReq);
+      if (access === "disabled") {
+        const notFound = internalNotFoundResponse();
+        res.statusCode = notFound.status;
+        res.end(await notFound.text());
+        return;
+      }
+      if (access === "unauthorized") {
+        const unauthorized = internalUnauthorizedResponse();
+        res.statusCode = unauthorized.status;
+        unauthorized.headers.forEach((value, key) => res.setHeader(key, value));
+        res.end(await unauthorized.text());
+        return;
+      }
+    }
+    const webRes = await fetchHandler.fetch(webReq);
     res.statusCode = webRes.status;
     webRes.headers.forEach((value, key) => res.setHeader(key, value));
     if (webRes.body) {
