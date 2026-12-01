@@ -9,6 +9,14 @@ import { useCallback, useEffect, useState } from "react";
 
 import { Homepage } from "~/components/Homepage";
 import { formatPlanPrice } from "~/components/planStrings";
+import {
+  adoptServerRules,
+  editRulesText,
+  initialRulesDraft,
+  savedRulesDraft,
+  savableRules,
+  type RulesDraft,
+} from "~/components/rulesForm";
 import { checkInternalAccess } from "~/server/internal";
 import {
   BILLABLE_STATUSES,
@@ -589,25 +597,39 @@ function PlanForm({
 }
 
 function RulesForm({ rules, reloadPlans }: { rules: string[]; reloadPlans: () => Promise<void> }) {
-  const [text, setText] = useState(rules.join("\n"));
+  // `rules` arrives from an async parent fetch, so the editor mounts before
+  // the stored rules exist here. The draft state machine
+  // (~/components/rulesForm) adopts the server copy once it loads — filling
+  // the textarea — while never clobbering unsaved typing, and refuses to save
+  // an empty list (which would wipe the stored rules).
+  const [draft, setDraft] = useState<RulesDraft>(() => initialRulesDraft(rules));
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
 
+  const adopted = adoptServerRules(draft, rules);
+  if (adopted !== draft) setDraft(adopted);
+
   async function save(e: { preventDefault: () => void }) {
     e.preventDefault();
+    const { rules: nextRules, error } = savableRules(draft);
+    if (error) {
+      setFlash(error);
+      return;
+    }
     setSaving(true);
     setFlash(null);
     try {
       const res = await fetch("/api/internal/plans", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          rules: text.split("\n").map((line) => line.trim()).filter(Boolean),
-        }),
+        body: JSON.stringify({ rules: nextRules }),
       });
       const data = (await res.json()) as { ok?: boolean; error?: string };
       setFlash(data.ok ? "Saved." : (data.error ?? "Could not save."));
-      if (data.ok) await reloadPlans();
+      if (data.ok) {
+        setDraft(() => savedRulesDraft(nextRules));
+        await reloadPlans();
+      }
     } catch {
       setFlash("Could not save. Please try again.");
     } finally {
@@ -621,8 +643,8 @@ function RulesForm({ rules, reloadPlans }: { rules: string[]; reloadPlans: () =>
       <textarea
         rows={5}
         aria-label="Service rules, one per line"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
+        value={draft.text}
+        onChange={(e) => setDraft((current) => editRulesText(current, e.target.value))}
       />
       {flash && <p className={flash === "Saved." ? "saved-flash" : "field-error show"}>{flash}</p>}
       <div className="internal-actions">
