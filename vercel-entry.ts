@@ -47,8 +47,8 @@ export default async function vercelHandler(
     const webReq = toWebRequest(req);
     // The /internal dashboard is gated HERE, at the HTTP entry, so its
     // fail-closed 404/401 cannot depend on SSR page-render status handling:
-    // without INTERNAL_ENABLED + INTERNAL_ADMIN_PASSWORD it does not exist —
-    // which is exactly the state a customer export ships in.
+    // without INTERNAL_ADMIN_PASSWORD it does not exist — which is exactly
+    // the state a customer export ships in.
     const { pathname } = new URL(webReq.url);
     if (pathname === "/internal" || pathname.startsWith("/api/internal")) {
       const access = checkInternalAccess(webReq);

@@ -749,10 +749,118 @@ body:has(.pipeline) { background: #f2f6f9; }
 }
 .saved-flash { color: #047857; font-weight: 700; }
 
+/* Two separate revenue figures: recurring Monthly Maintenance & Support vs
+   one-off billable extras. They are never merged into one number. */
+.figures {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  background: rgba(15, 76, 129, 0.06);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 0 0 14px;
+}
+.figure { display: flex; flex-direction: column; gap: 2px; }
+.figure-label { font-size: 0.78rem; font-weight: 700; color: var(--muted); }
+.figure-value { font-size: 1.25rem; font-weight: 800; color: var(--primary); }
+.figure-unit { font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+
+/* Plan selector: price and written scope beside the selector, verbatim. */
+.plan-info {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.plan-info-price { margin: 0 0 6px; }
+.plan-bullets { margin: 0; padding-left: 18px; }
+.plan-bullets li { font-size: 0.9rem; line-height: 1.55; }
+.plan-info-label { font-weight: 700; font-size: 0.85rem; }
+
+/* Plans & rules editor. */
+.plans-editor,
+.work-section {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+}
+.plans-editor summary,
+.work-section summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--primary);
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+.plans-editor .admin-note { margin: 8px 0 14px; }
+.plans-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.plan-form,
+.rules-form {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+}
+.plan-form h3 { margin: 0 0 10px; font-size: 0.95rem; }
+.plan-form .field,
+.rules-form .field { margin-bottom: 10px; }
+.plan-form input,
+.plan-form textarea,
+.rules-form textarea {
+  font: inherit;
+  border: 1.5px solid #c8d5e0;
+  border-radius: 10px;
+  padding: 8px 11px;
+  width: 100%;
+  background: #fff;
+  box-sizing: border-box;
+}
+.rules-form h3 { margin: 0 0 10px; font-size: 0.95rem; }
+.plan-price { color: var(--muted); font-weight: 700; }
+
+/* Billable work list. */
+.work-list { margin: 10px 0 14px; padding: 0; list-style: none; }
+.work-item {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.work-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.work-desc { font-weight: 700; flex: 1 1 auto; }
+.work-amount { font-weight: 800; color: var(--primary); }
+.work-row select {
+  font: inherit;
+  border: 1.5px solid #c8d5e0;
+  border-radius: 10px;
+  padding: 6px 10px;
+  background: #fff;
+}
+.work-meta { margin: 6px 0 0; color: var(--muted); font-size: 0.82rem; }
+.work-add { border-top: 1px dashed var(--line); padding-top: 12px; }
+.work-add-grid { margin-bottom: 6px; }
+
 @media (min-width: 640px) {
   .once-creds { grid-template-columns: 1fr 2fr; }
   .internal-grid { grid-template-columns: repeat(2, 1fr); }
+  .figures { grid-template-columns: 1fr 1fr; }
+  .plans-grid { grid-template-columns: repeat(2, 1fr); }
 }
 @media (min-width: 900px) {
   .internal-grid { grid-template-columns: repeat(3, 1fr); }
+  .plans-grid { grid-template-columns: repeat(3, 1fr); }
 }

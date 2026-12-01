@@ -2,17 +2,21 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import {
   MAINTENANCE_STATUSES,
+  PLAN_CODES,
   PROJECT_STATUSES,
   SETUP_FEE_STATUSES,
+  type BillableWorkDTO,
   type CustomerDTO,
   type CustomerPreview,
   type MaintenanceStatus,
+  type PlanCode,
   type ProjectStatus,
   type SetupFeeStatus,
 } from "~/types";
 import {
   getCustomerById,
   getCustomerPreview,
+  listBillableWork,
   updateCustomer,
   updateCustomerBusiness,
   withInternalAccess,
@@ -83,6 +87,13 @@ function applyCustomerPatch(body: Record<string, unknown>, patch: CustomerPatch)
     if (v === null) return "Setup fee must be a non-negative whole number of cents.";
     patch.setupFeeAmount = v;
   }
+  if (has("maintenancePlan")) {
+    // Stored as the maintenance_plans code ('none'|'basic'|…); the selector
+    // sends the lowercase code directly.
+    const v = typeof c.maintenancePlan === "string" ? c.maintenancePlan.toLowerCase() : "";
+    if (!(PLAN_CODES as readonly string[]).includes(v)) return "Unknown support plan.";
+    patch.maintenancePlan = v as PlanCode;
+  }
   if (has("maintenanceStatus")) {
     const v = status(c.maintenanceStatus, MAINTENANCE_STATUSES);
     if (!v) return "Unknown maintenance status.";
@@ -142,16 +153,19 @@ function applyBusinessPatch(body: Record<string, unknown>, patch: BusinessPatch)
 export const Route = createFileRoute("/api/internal/customers/$id")({
   server: {
     handlers: {
-      // One customer, plus the public site config used by the inline preview.
-      // Never includes credentials or leads.
+      // One customer, plus the public site config used by the inline preview
+      // and this customer's billable extras. Never includes credentials or leads.
       GET: ({ request, params }) =>
         withInternalAccess(request, async () => {
           const id = customerId(params);
           if (!id) return notFound();
           const customer = await getCustomerById(id);
           if (!customer) return notFound();
-          const preview = (await getCustomerPreview(id)) as CustomerPreview | null;
-          return Response.json({ ok: true, customer, preview });
+          const [preview, work] = (await Promise.all([
+            getCustomerPreview(id),
+            listBillableWork(id),
+          ])) as [CustomerPreview | null, BillableWorkDTO[]];
+          return Response.json({ ok: true, customer, preview, work });
         }),
 
       // Partial update: the `customer` part edits the project row, the

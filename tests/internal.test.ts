@@ -2,8 +2,8 @@
  * Phase 2 internal-dashboard tests (`bun test`).
  *
  * Pure unit tests always run: the fail-closed gate (404 while
- * INTERNAL_ENABLED/INTERNAL_ADMIN_PASSWORD are missing) and the client-safe
- * customer DTO (proven unable to carry credentials or leads).
+ * INTERNAL_ADMIN_PASSWORD is unset — with no other flag involved) and the
+ * client-safe customer DTO (proven unable to carry credentials or leads).
  *
  * Database tests run only when DATABASE_URL is set, use throwaway
  * `qa-cust…` slugs and clean up after themselves. The master template's row
@@ -14,17 +14,27 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "~/db";
 import {
   checkInternalAccess,
+  createBillableWork,
   createCustomer,
   ensureCustomersReady,
   getCustomerById,
   getCustomerPreview,
-  internalEnabled,
+  getServiceRules,
   internalPasswordConfigured,
+  listBillableWork,
   listCustomers,
+  listMaintenancePlans,
+  PLAN_SEED,
+  RULES_SEED,
   toCustomerDTO,
+  updateBillableWork,
   updateCustomer,
   updateCustomerBusiness,
+  updateMaintenancePlan,
+  updateServiceRules,
+  type BillableWorkDTO,
   type CreateCustomerResult,
+  type MaintenancePlanDTO,
 } from "~/server/internal";
 import { getBusiness, listLeads, verifyPassword, type BusinessRow } from "~/server/business";
 
@@ -51,34 +61,36 @@ function withEnv(
 }
 
 describe("internal gate", () => {
-  test("is disabled while INTERNAL_ENABLED is unset or not 1/true", () => {
-    withEnv({ INTERNAL_ENABLED: undefined, INTERNAL_ADMIN_PASSWORD: "secret" }, () => {
-      expect(internalEnabled()).toBe(false);
-      expect(
-        checkInternalAccess(new Request("https://x/internal", { headers: {} }))
-      ).toBe("disabled");
-      expect(internalPasswordConfigured()).toBe(true);
+  test("404s while INTERNAL_ADMIN_PASSWORD is unset — the password is the only gate", () => {
+    withEnv({ INTERNAL_ADMIN_PASSWORD: undefined }, () => {
+      expect(internalPasswordConfigured()).toBe(false);
+      expect(checkInternalAccess(new Request("https://x/internal", { headers: {} }))).toBe("disabled");
+      expect(checkInternalAccess(new Request("https://x/api/internal/customers"))).toBe("disabled");
     });
-    withEnv({ INTERNAL_ENABLED: "yes" }, () => {
-      expect(internalEnabled()).toBe(false);
-    });
-    withEnv({ INTERNAL_ENABLED: "0" }, () => {
-      expect(internalEnabled()).toBe(false);
-    });
-  });
-
-  test("is disabled while INTERNAL_ADMIN_PASSWORD is unset — route must 404", () => {
-    withEnv({ INTERNAL_ENABLED: "1", INTERNAL_ADMIN_PASSWORD: undefined }, () => {
+    withEnv({ INTERNAL_ADMIN_PASSWORD: "" }, () => {
       expect(internalPasswordConfigured()).toBe(false);
       expect(checkInternalAccess(new Request("https://x/internal"))).toBe("disabled");
     });
-    withEnv({ INTERNAL_ENABLED: "1", INTERNAL_ADMIN_PASSWORD: "" }, () => {
-      expect(internalPasswordConfigured()).toBe(false);
+  });
+
+  test("no second flag exists: INTERNAL_ENABLED is ignored either way", () => {
+    withEnv({ INTERNAL_ADMIN_PASSWORD: undefined, INTERNAL_ENABLED: "1" }, () => {
+      // A stray flag must never enable the dashboard on its own.
+      expect(checkInternalAccess(new Request("https://x/internal"))).toBe("disabled");
+    });
+    withEnv({ INTERNAL_ADMIN_PASSWORD: "correct horse", INTERNAL_ENABLED: "0" }, () => {
+      // …and it must never disable a correctly passworded deployment.
+      const ok = btoa("owner:correct horse");
+      expect(
+        checkInternalAccess(
+          new Request("https://x/internal", { headers: { authorization: `Basic ${ok}` } })
+        )
+      ).toBe("ok");
     });
   });
 
-  test("enabled + configured: wrong or missing credentials are unauthorized", () => {
-    withEnv({ INTERNAL_ENABLED: "1", INTERNAL_ADMIN_PASSWORD: "correct horse" }, () => {
+  test("configured: wrong or missing credentials are unauthorized", () => {
+    withEnv({ INTERNAL_ADMIN_PASSWORD: "correct horse" }, () => {
       expect(checkInternalAccess(new Request("https://x/internal"))).toBe("unauthorized");
       expect(
         checkInternalAccess(
@@ -93,9 +105,9 @@ describe("internal gate", () => {
     });
   });
 
-  test("enabled + configured: the right password opens the dashboard (any username)", () => {
+  test("configured: the right password opens the dashboard (any username)", () => {
     const ok = btoa("owner:correct horse");
-    withEnv({ INTERNAL_ENABLED: "1", INTERNAL_ADMIN_PASSWORD: "correct horse" }, () => {
+    withEnv({ INTERNAL_ADMIN_PASSWORD: "correct horse" }, () => {
       expect(
         checkInternalAccess(
           new Request("https://x/internal", { headers: { authorization: `Basic ${ok}` } })
@@ -118,9 +130,12 @@ describe("customer DTO", () => {
       contact_phone: "(303) 555-0143",
       project_status: "Configuring",
       setup_fee_status: "Invoiced",
-      setup_fee_amount: 150000,
+      setup_fee_amount: 74900,
+      maintenance_plan: "standard",
       maintenance_status: "None",
-      maintenance_amount: 9900,
+      maintenance_amount: 13900,
+      extra_total: 248,
+      extra_count: 2,
       maintenance_started_at: null,
       delivered_at: null,
       notes: "Met at the trade show.",
@@ -164,7 +179,12 @@ describe("customer DTO", () => {
       "tagline",
     ]);
     expect(dto.project_status).toBe("Configuring");
-    expect(dto.setup_fee_amount).toBe(150000);
+    expect(dto.setup_fee_amount).toBe(74900);
+    expect(dto.maintenance_plan).toBe("standard");
+    expect(dto.maintenance_amount).toBe(13900);
+    // Two separate figures: recurring fee vs one-off extras.
+    expect(dto.extra_work_total).toBe(248);
+    expect(dto.extra_work_count).toBe(2);
     expect(dto.business.demo_mode).toBe(true);
   });
 });
@@ -213,9 +233,12 @@ dbTests("customers table + internal dashboard flows", () => {
     expect(a.business.status).toBe("draft");
     expect(a.project_status).toBe("Lead");
     expect(a.setup_fee_status).toBe("Unpaid");
-    expect(a.setup_fee_amount).toBe(150000); // $1,500 default
+    expect(a.setup_fee_amount).toBe(49900); // $499 pricing-ladder default
+    expect(a.maintenance_plan).toBe("none");
     expect(a.maintenance_status).toBe("None");
-    expect(a.maintenance_amount).toBe(9900); // $99 default
+    expect(a.maintenance_amount).toBe(12900); // Standard-tier default
+    expect(a.extra_work_total).toBe(0);
+    expect(a.extra_work_count).toBe(0);
     expect(a.delivered_at).toBeNull();
     expect(a.notes).toBe("Throwaway project for tests.");
     // Fresh credentials: verify against the shown-once password only.
@@ -272,6 +295,124 @@ dbTests("customers table + internal dashboard flows", () => {
     expect(back?.delivered_at).toBe(updated?.delivered_at);
   });
 
+  test("pricing ladder: $749 setup + Standard at $139 stores and displays exactly that", async () => {
+    const id = Number(createdA.customer.id);
+    const updated = await updateCustomer(id, {
+      setupFeeAmount: 74900,
+      maintenancePlan: "standard",
+      maintenanceAmount: 13900,
+    });
+    expect(updated?.setup_fee_amount).toBe(74900);
+    expect(updated?.maintenance_plan).toBe("standard");
+    expect(updated?.maintenance_amount).toBe(13900);
+    // Read back through a fresh fetch — what is stored is what displays.
+    const reread = await getCustomerById(id);
+    expect(reread?.setup_fee_amount).toBe(74900);
+    expect(reread?.maintenance_plan).toBe("standard");
+    expect(reread?.maintenance_amount).toBe(13900);
+  });
+
+  test("maintenance plans seed verbatim: three levels and the four rules", async () => {
+    const plans = await listMaintenancePlans();
+    expect(plans.map((p) => p.code)).toEqual(PLAN_SEED.map((p) => p.code));
+    for (const seed of PLAN_SEED) {
+      const stored = plans.find((p) => p.code === seed.code) as MaintenancePlanDTO;
+      expect(stored.name).toBe(seed.name);
+      expect(stored.monthly_amount_cents).toBe(seed.monthly_amount_cents);
+      expect(stored.active).toBe(true);
+      expect(stored.bullets).toEqual([...seed.bullets]);
+    }
+    const rules = await getServiceRules();
+    expect(rules.rules).toEqual([...RULES_SEED]);
+  });
+
+  test("plans and rules are editable; edits are not clobbered by re-seeding", async () => {
+    const before = await listMaintenancePlans();
+    const originalStandard = before.find((p) => p.code === "standard") as MaintenancePlanDTO;
+    try {
+      const edited = await updateMaintenancePlan("standard", {
+        monthlyAmountCents: 13900,
+        bullets: ["Everything in Basic", "3 minor content changes monthly"],
+      });
+      expect(edited?.monthly_amount_cents).toBe(13900);
+      expect(edited?.bullets).toEqual(["Everything in Basic", "3 minor content changes monthly"]);
+      // A fresh ensure pass (what a new dashboard request runs) must not
+      // overwrite the owner's edit with the seed.
+      await ensureCustomersReady();
+      const reread = await listMaintenancePlans();
+      const standard = reread.find((p) => p.code === "standard") as MaintenancePlanDTO;
+      expect(standard.bullets).toEqual(["Everything in Basic", "3 minor content changes monthly"]);
+      expect(standard.monthly_amount_cents).toBe(13900);
+      expect(standard.name).toBe(originalStandard.name);
+    } finally {
+      await updateMaintenancePlan("standard", {
+        name: originalStandard.name,
+        monthlyAmountCents: originalStandard.monthly_amount_cents,
+        bullets: originalStandard.bullets,
+      });
+    }
+    const rulesBefore = (await getServiceRules()).rules;
+    try {
+      await updateServiceRules([...RULES_SEED, "Test rule that is replaced on restore."]);
+      const edited = (await getServiceRules()).rules;
+      expect(edited).toHaveLength(RULES_SEED.length + 1);
+      await ensureCustomersReady(); // re-seed must not overwrite edits
+      expect((await getServiceRules()).rules).toHaveLength(RULES_SEED.length + 1);
+    } finally {
+      await updateServiceRules([...rulesBefore]);
+    }
+  });
+
+  test("billable extras are tracked separately from the monthly fee", async () => {
+    const id = Number(createdA.customer.id);
+    const small = await createBillableWork({
+      customerId: id,
+      description: "Extra service call",
+      amount: 4900,
+      status: "Quoted",
+      performedOn: "2026-11-30",
+      notes: "Thermostat swap.",
+    });
+    expect(small).not.toBeNull();
+    const big = await createBillableWork({
+      customerId: id,
+      description: "New page build",
+      amount: 19900,
+      status: "Approved",
+    });
+    expect(big).not.toBeNull();
+    // Voided work is excluded from totals.
+    await createBillableWork({
+      customerId: id,
+      description: "Cancelled job",
+      amount: 9900,
+      status: "Void",
+    });
+    const items = await listBillableWork(id);
+    expect(items).toHaveLength(3);
+    const total = items
+      .filter((i) => i.status !== "Void")
+      .reduce((sum, i) => sum + i.amount, 0);
+    expect(total).toBe(24800); // $49 + $199 — apart from the $139 monthly
+    const smallItem = items.find((i) => i.id === (small as BillableWorkDTO).id) as BillableWorkDTO;
+    expect(smallItem.performed_on).toBe("2026-11-30");
+    expect(smallItem.notes).toBe("Thermostat swap.");
+    // Status changes flow through.
+    const invoiced = await updateBillableWork(Number((big as BillableWorkDTO).id), {
+      status: "Invoiced",
+    });
+    expect(invoiced?.status).toBe("Invoiced");
+    // The customer list keeps the figures apart.
+    const all = await listCustomers();
+    const mine = all.find((c) => c.id === createdA.customer.id);
+    expect(mine?.extra_work_total).toBe(24800);
+    expect(mine?.extra_work_count).toBe(2);
+    expect(mine?.maintenance_amount).toBe(13900); // monthly fee untouched
+    // Unknown customer → null, never an orphan row.
+    expect(await createBillableWork({ customerId: 99999999, description: "x" })).toBeNull();
+    expect(await updateBillableWork(99999999, { status: "Paid" })).toBeNull();
+  });
+
   test("updateCustomerBusiness edits only whitelisted fields of the linked row", async () => {
     const id = Number(createdA.customer.id);
     const updated = await updateCustomerBusiness(id, {
@@ -320,6 +461,12 @@ dbTests("customers table + internal dashboard flows", () => {
       n: number;
     }[];
     expect(customersAfter[0].n).toBe(customersBefore);
+    // Billable extras cascade with their customer — no orphaned rows.
+    const orphanWork = (await sql()`
+      select w.id from billable_work w
+      left join customers c on c.id = w.customer_id
+      where c.id is null`) as unknown as { id: number }[];
+    expect(orphanWork).toHaveLength(0);
     const leftover = (await sql()`select id from businesses where slug like 'qa-cust%'`) as {
       id: number;
     }[];
@@ -335,6 +482,9 @@ dbTests("customers table + internal dashboard flows", () => {
   });
 });
 
-test("schema helper exists", () => {
+test("schema helpers exist", () => {
   expect(typeof ensureCustomersReady).toBe("function");
+  expect(typeof listMaintenancePlans).toBe("function");
+  expect(typeof getServiceRules).toBe("function");
+  expect(typeof createBillableWork).toBe("function");
 });

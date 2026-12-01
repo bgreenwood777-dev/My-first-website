@@ -10,20 +10,26 @@ import { useCallback, useEffect, useState } from "react";
 import { Homepage } from "~/components/Homepage";
 import { checkInternalAccess } from "~/server/internal";
 import {
+  BILLABLE_STATUSES,
+  MAINTENANCE_STATUSES,
+  PLAN_CODES,
+  PLAN_LABELS,
   PROJECT_STATUSES,
   SETUP_FEE_STATUSES,
-  MAINTENANCE_STATUSES,
+  type BillableWorkDTO,
   type CustomerDTO,
   type CustomerPreview,
+  type MaintenancePlanDTO,
+  type PlanCode,
 } from "~/types";
 
 /**
  * The internal customer-management dashboard (Phase 2).
  *
  * Fail-closed gate, checked on the server before anything renders:
- *  - `INTERNAL_ENABLED` not "1"/"true", or `INTERNAL_ADMIN_PASSWORD` unset
- *    → the loader answers 404 and the component renders nothing, so the
- *    dashboard cannot exist by accident on the live site or in an export.
+ *  - `INTERNAL_ADMIN_PASSWORD` unset → the loader answers 404 and the component
+ *    renders nothing, so the dashboard cannot exist by accident on the live
+ *    site or in an export. There is no second flag to forget.
  *  - Gate on but wrong password → 401 + native Basic sign-in prompt.
  *
  * The dashboard never displays leads and never re-displays a customer's admin
@@ -115,6 +121,8 @@ const formatDate = (value: string | null) => {
 
 function InternalDashboard() {
   const [customers, setCustomers] = useState<CustomerDTO[]>([]);
+  const [plans, setPlans] = useState<MaintenancePlanDTO[]>([]);
+  const [rules, setRules] = useState<string[]>([]);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "unauthorized" | "error">(
     "loading"
   );
@@ -142,10 +150,23 @@ function InternalDashboard() {
     }
   }, []);
 
+  const loadPlans = useCallback(async () => {
+    try {
+      const res = await fetch("/api/internal/plans");
+      if (!res.ok) return;
+      const data = (await res.json()) as { plans?: MaintenancePlanDTO[]; rules?: string[] };
+      setPlans(data.plans ?? []);
+      setRules(data.rules ?? []);
+    } catch {
+      // The plan selector still works; the copy beside it just stays empty.
+    }
+  }, []);
+
   useEffect(() => {
     document.title = "Internal — Customers";
     void load();
-  }, [load]);
+    void loadPlans();
+  }, [load, loadPlans]);
 
   function onCreated(result: {
     customer: CustomerDTO;
@@ -213,6 +234,8 @@ function InternalDashboard() {
 
         <CreateCustomerForm onCreated={onCreated} unauthorized={loadState === "unauthorized"} />
 
+        <PlansEditor plans={plans} rules={rules} reloadPlans={loadPlans} />
+
         <div className="toolbar">
           <p className="admin-count">
             {customers.length} {customers.length === 1 ? "customer" : "customers"} · newest first
@@ -227,6 +250,7 @@ function InternalDashboard() {
           loadState={loadState}
           reload={load}
           applyUpdated={applyUpdated}
+          plans={plans}
         />
       </main>
     </>
@@ -255,11 +279,13 @@ function CustomerList({
   loadState,
   reload,
   applyUpdated,
+  plans,
 }: {
   customers: CustomerDTO[];
   loadState: "loading" | "ready" | "unauthorized" | "error";
   reload: () => Promise<void>;
   applyUpdated: (c: CustomerDTO) => void;
+  plans: MaintenancePlanDTO[];
 }) {
   if (loadState === "loading") return <p className="admin-note">Loading customers…</p>;
   if (loadState === "unauthorized") {
@@ -298,7 +324,13 @@ function CustomerList({
   return (
     <div>
       {customers.map((customer) => (
-        <CustomerCard key={customer.id} customer={customer} applyUpdated={applyUpdated} />
+        <CustomerCard
+          key={customer.id}
+          customer={customer}
+          applyUpdated={applyUpdated}
+          plans={plans}
+          reload={reload}
+        />
       ))}
     </div>
   );
@@ -442,14 +474,177 @@ function CreateCustomerForm({
   );
 }
 
+/* ---- Plans & rules editor (owner copy, shown verbatim) ---- */
+
+/**
+ * Edits the three service levels (name, price, bullet copy — one bullet per
+ * line) and the service-rules block. What is shown beside the plan selector
+ * comes from here, so price and promise are never separated.
+ */
+function PlansEditor({
+  plans,
+  rules,
+  reloadPlans,
+}: {
+  plans: MaintenancePlanDTO[];
+  rules: string[];
+  reloadPlans: () => Promise<void>;
+}) {
+  return (
+    <details className="plans-editor">
+      <summary>Maintenance plans &amp; service rules (editable copy)</summary>
+      <p className="admin-note">
+        The Monthly Maintenance &amp; Support levels below are what the plan selector shows each
+        customer project. Edit price or wording here; customer prices stay separate per-customer
+        overrides.
+      </p>
+      <div className="plans-grid">
+        {plans.map((plan) => (
+          <PlanForm key={plan.code} plan={plan} reloadPlans={reloadPlans} />
+        ))}
+      </div>
+      <RulesForm rules={rules} reloadPlans={reloadPlans} />
+    </details>
+  );
+}
+
+function PlanForm({
+  plan,
+  reloadPlans,
+}: {
+  plan: MaintenancePlanDTO;
+  reloadPlans: () => Promise<void>;
+}) {
+  const [name, setName] = useState(plan.name);
+  const [price, setPrice] = useState(centsToDollars(plan.monthly_amount_cents));
+  const [bullets, setBullets] = useState(plan.bullets.join("\n"));
+  const [saving, setSaving] = useState(false);
+  const [flash, setFlash] = useState<string | null>(null);
+
+  async function save(e: { preventDefault: () => void }) {
+    e.preventDefault();
+    const cents = dollarsToCents(price);
+    if (cents === null) {
+      setFlash("Price must be a dollar amount.");
+      return;
+    }
+    setSaving(true);
+    setFlash(null);
+    try {
+      const res = await fetch("/api/internal/plans", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: plan.code,
+          name: name.trim(),
+          monthlyAmountCents: cents,
+          bullets: bullets.split("\n").map((line) => line.trim()).filter(Boolean),
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      setFlash(data.ok ? "Saved." : (data.error ?? "Could not save."));
+      if (data.ok) await reloadPlans();
+    } catch {
+      setFlash("Could not save. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="plan-form" onSubmit={save}>
+      <h3>
+        {PLAN_LABELS[plan.code as PlanCode] ?? plan.code} ·{" "}
+        <span className="plan-price">{money(plan.monthly_amount_cents)}/month</span>
+      </h3>
+      <div className="field">
+        <label htmlFor={`plan-${plan.code}-name`}>Name</label>
+        <input id={`plan-${plan.code}-name`} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor={`plan-${plan.code}-price`}>Price ($/month)</label>
+        <input
+          id={`plan-${plan.code}-price`}
+          inputMode="decimal"
+          value={price}
+          onChange={(e) => setPrice(e.target.value)}
+        />
+      </div>
+      <div className="field">
+        <label htmlFor={`plan-${plan.code}-bullets`}>Written scope (one per line)</label>
+        <textarea
+          id={`plan-${plan.code}-bullets`}
+          rows={6}
+          value={bullets}
+          onChange={(e) => setBullets(e.target.value)}
+        />
+      </div>
+      {flash && <p className={flash === "Saved." ? "saved-flash" : "field-error show"}>{flash}</p>}
+      <button type="submit" className="btn-secondary" disabled={saving}>
+        {saving ? "Saving…" : "Save plan"}
+      </button>
+    </form>
+  );
+}
+
+function RulesForm({ rules, reloadPlans }: { rules: string[]; reloadPlans: () => Promise<void> }) {
+  const [text, setText] = useState(rules.join("\n"));
+  const [saving, setSaving] = useState(false);
+  const [flash, setFlash] = useState<string | null>(null);
+
+  async function save(e: { preventDefault: () => void }) {
+    e.preventDefault();
+    setSaving(true);
+    setFlash(null);
+    try {
+      const res = await fetch("/api/internal/plans", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rules: text.split("\n").map((line) => line.trim()).filter(Boolean),
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      setFlash(data.ok ? "Saved." : (data.error ?? "Could not save."));
+      if (data.ok) await reloadPlans();
+    } catch {
+      setFlash("Could not save. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="rules-form" onSubmit={save}>
+      <h3>Service rules (shown with the plans)</h3>
+      <textarea
+        rows={5}
+        aria-label="Service rules, one per line"
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      {flash && <p className={flash === "Saved." ? "saved-flash" : "field-error show"}>{flash}</p>}
+      <div className="internal-actions">
+        <button type="submit" className="btn-secondary" disabled={saving}>
+          {saving ? "Saving…" : "Save rules"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 /* ---- Customer card ---- */
 
 function CustomerCard({
   customer,
   applyUpdated,
+  plans,
+  reload,
 }: {
   customer: CustomerDTO;
   applyUpdated: (c: CustomerDTO) => void;
+  plans: MaintenancePlanDTO[];
+  reload: () => Promise<void>;
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -466,6 +661,7 @@ function CustomerCard({
     projectStatus: customer.project_status as string,
     setupFeeStatus: customer.setup_fee_status as string,
     setupFeeAmount: centsToDollars(customer.setup_fee_amount),
+    maintenancePlan: customer.maintenance_plan as string,
     maintenanceStatus: customer.maintenance_status as string,
     maintenanceAmount: centsToDollars(customer.maintenance_amount),
     notes: customer.notes,
@@ -481,6 +677,23 @@ function CustomerCard({
 
   const set = (field: keyof typeof form) =>
     (e: { target: { value: string } }) => setForm((f) => ({ ...f, [field]: e.target.value }));
+
+  // The plan selector always shows the chosen plan's price and written scope
+  // beside it, so price and promise are never separated.
+  const selectedPlan = plans.find((p) => p.code === form.maintenancePlan) ?? null;
+
+  function onPlanChange(value: string) {
+    setForm((f) => {
+      const plan = plans.find((p) => p.code === value);
+      // Choosing a service level pre-fills its price; the per-customer
+      // override stays editable below.
+      return {
+        ...f,
+        maintenancePlan: value,
+        maintenanceAmount: plan ? centsToDollars(plan.monthly_amount_cents) : f.maintenanceAmount,
+      };
+    });
+  }
 
   async function save() {
     setError(null);
@@ -504,6 +717,7 @@ function CustomerCard({
             projectStatus: form.projectStatus,
             setupFeeStatus: form.setupFeeStatus,
             setupFeeAmount: setupCents,
+            maintenancePlan: form.maintenancePlan,
             maintenanceStatus: form.maintenanceStatus,
             maintenanceAmount: maintenanceCents,
             notes: form.notes,
@@ -567,9 +781,26 @@ function CustomerCard({
         <span className="lead-service">{customer.business.slug}</span>
         <span className="chip chip-status">{customer.project_status}</span>
         <span className="chip">Setup fee: {customer.setup_fee_status}</span>
-        <span className="chip">Maintenance: {customer.maintenance_status}</span>
+        <span className="chip">Maintenance &amp; Support: {customer.maintenance_status}</span>
         {delivered && <span className="chip">Delivered {delivered}</span>}
         {maintained && <span className="chip">Maintained since {maintained}</span>}
+      </div>
+
+      <div className="figures">
+        <div className="figure">
+          <span className="figure-label">Monthly Maintenance &amp; Support</span>
+          <span className="figure-value">
+            {money(customer.maintenance_amount)}
+            <span className="figure-unit">/month</span>
+          </span>
+        </div>
+        <div className="figure">
+          <span className="figure-label">Billable extras (one-off)</span>
+          <span className="figure-value">
+            {money(customer.extra_work_total)}
+            <span className="figure-unit"> · {customer.extra_work_count} items</span>
+          </span>
+        </div>
       </div>
 
       <button type="button" className="btn-secondary" onClick={() => void togglePreview()}>
@@ -587,6 +818,8 @@ function CustomerCard({
           {preview && <PreviewBlock preview={preview} />}
         </div>
       )}
+
+      <BillableWorkSection customer={customer} reload={reload} />
 
       <details className="customer-edit" open={false}>
         <summary>Edit customer &amp; site details</summary>
@@ -644,10 +877,44 @@ function CustomerCard({
                 value={form.setupFeeAmount}
                 onChange={set("setupFeeAmount")}
               />
-              <p className="field-hint">Current: {money(customer.setup_fee_amount)}</p>
+              <p className="field-hint">Current: {money(customer.setup_fee_amount)} · ladder $499–$999</p>
             </div>
             <div className="field">
-              <label htmlFor={`c-${customer.id}-maint-status`}>Maintenance status</label>
+              <label htmlFor={`c-${customer.id}-plan`}>Support plan</label>
+              <select
+                id={`c-${customer.id}-plan`}
+                value={form.maintenancePlan}
+                onChange={(e) => onPlanChange(e.target.value)}
+              >
+                {PLAN_CODES.map((code) => (
+                  <option value={code} key={code}>{PLAN_LABELS[code]}</option>
+                ))}
+              </select>
+              <p className="field-hint">The plan's price and written scope are shown beside it.</p>
+            </div>
+            <div className="field plan-info-field internal-full">
+              <span className="plan-info-label">Plan shown to this customer</span>
+              {selectedPlan ? (
+                <div className="plan-info">
+                  <p className="plan-info-price">
+                    <strong>{selectedPlan.name}</strong> — {money(selectedPlan.monthly_amount_cents)}/month
+                  </p>
+                  <ul className="plan-bullets">
+                    {selectedPlan.bullets.map((bullet) => (
+                      <li key={bullet}>{bullet}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="field-hint">
+                  {form.maintenancePlan === "custom"
+                    ? "Custom plan — set the price below and note the scope in Notes."
+                    : "No plan selected yet. Choose Basic, Standard or Premium to see its scope."}
+                </p>
+              )}
+            </div>
+            <div className="field">
+              <label htmlFor={`c-${customer.id}-maint-status`}>Maintenance &amp; Support status</label>
               <select id={`c-${customer.id}-maint-status`} value={form.maintenanceStatus} onChange={set("maintenanceStatus")}>
                 {MAINTENANCE_STATUSES.map((s) => (
                   <option value={s} key={s}>{s}</option>
@@ -656,14 +923,18 @@ function CustomerCard({
               <p className="field-hint">Choosing “Active” records the start date automatically.</p>
             </div>
             <div className="field">
-              <label htmlFor={`c-${customer.id}-maint-amount`}>Maintenance ($/month)</label>
+              <label htmlFor={`c-${customer.id}-maint-amount`}>
+                Monthly Maintenance &amp; Support ($/month)
+              </label>
               <input
                 id={`c-${customer.id}-maint-amount`}
                 inputMode="decimal"
                 value={form.maintenanceAmount}
                 onChange={set("maintenanceAmount")}
               />
-              <p className="field-hint">Current: {money(customer.maintenance_amount)}/mo</p>
+              <p className="field-hint">
+                Current: {money(customer.maintenance_amount)}/mo — per-customer override of the plan price.
+              </p>
             </div>
           </div>
 
@@ -723,6 +994,218 @@ function CustomerCard({
         </form>
       </details>
     </article>
+  );
+}
+
+/* ---- Billable extras (per customer, separate from the monthly fee) ---- */
+
+function BillableWorkSection({
+  customer,
+  reload,
+}: {
+  customer: CustomerDTO;
+  reload: () => Promise<void>;
+}) {
+  const [work, setWork] = useState<BillableWorkDTO[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [addForm, setAddForm] = useState({
+    description: "",
+    amount: "49",
+    status: "Quoted",
+    performedOn: "",
+    notes: "",
+  });
+  const [adding, setAdding] = useState(false);
+
+  async function loadWork() {
+    try {
+      const res = await fetch(`/api/internal/work?customerId=${encodeURIComponent(customer.id)}`);
+      if (!res.ok) throw new Error("bad response");
+      const data = (await res.json()) as { work?: BillableWorkDTO[] };
+      setWork(data.work ?? []);
+    } catch {
+      setError("Could not load billable work.");
+    }
+  }
+
+  function onToggle(e: React.ToggleEvent<HTMLDetailsElement>) {
+    if (e.target.open && work === null) void loadWork();
+  }
+
+  async function addItem(e: { preventDefault: () => void }) {
+    e.preventDefault();
+    setError(null);
+    const cents = dollarsToCents(addForm.amount);
+    if (cents === null) {
+      setError("Amount must be a dollar amount.");
+      return;
+    }
+    setAdding(true);
+    try {
+      const res = await fetch("/api/internal/work", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customerId: Number(customer.id),
+          description: addForm.description.trim(),
+          amount: cents,
+          status: addForm.status,
+          performedOn: addForm.performedOn || null,
+          notes: addForm.notes,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? "Could not record the work.");
+        return;
+      }
+      setAddForm({ description: "", amount: "49", status: "Quoted", performedOn: "", notes: "" });
+      await loadWork();
+      await reload(); // refresh the two figures on the card
+    } catch {
+      setError("Could not record the work. Please try again.");
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  const count = customer.extra_work_count;
+
+  return (
+    <details className="work-section" onToggle={onToggle}>
+      <summary>
+        Billable work — extras {money(customer.extra_work_total)} ({count} {count === 1 ? "item" : "items"})
+      </summary>
+      {error && <p className="field-error show">{error}</p>}
+      {work === null ? (
+        <p className="admin-note">Loading billable work…</p>
+      ) : work.length === 0 ? (
+        <p className="admin-note">
+          No billable extras yet. One-off jobs ($49–$199 ladder) are tracked here, never inside the
+          Monthly Maintenance &amp; Support fee.
+        </p>
+      ) : (
+        <ul className="work-list">
+          {work.map((item) => (
+            <WorkItem
+              key={item.id}
+              item={item}
+              onChanged={async () => {
+                await loadWork();
+                await reload();
+              }}
+            />
+          ))}
+        </ul>
+      )}
+      <form className="work-add" onSubmit={addItem}>
+        <div className="internal-grid work-add-grid">
+          <div className="field">
+            <label htmlFor={`w-${customer.id}-desc`}>New work description</label>
+            <input
+              id={`w-${customer.id}-desc`}
+              maxLength={200}
+              placeholder="Extra service call, new page, integration…"
+              value={addForm.description}
+              onChange={(e) => setAddForm((f) => ({ ...f, description: e.target.value }))}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={`w-${customer.id}-amount`}>Amount ($)</label>
+            <input
+              id={`w-${customer.id}-amount`}
+              inputMode="decimal"
+              value={addForm.amount}
+              onChange={(e) => setAddForm((f) => ({ ...f, amount: e.target.value }))}
+            />
+            <p className="field-hint">Ladder $49–$199</p>
+          </div>
+          <div className="field">
+            <label htmlFor={`w-${customer.id}-status`}>Status</label>
+            <select
+              id={`w-${customer.id}-status`}
+              value={addForm.status}
+              onChange={(e) => setAddForm((f) => ({ ...f, status: e.target.value }))}
+            >
+              {BILLABLE_STATUSES.map((s) => (
+                <option value={s} key={s}>{s}</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor={`w-${customer.id}-date`}>Performed on</label>
+            <input
+              id={`w-${customer.id}-date`}
+              type="date"
+              value={addForm.performedOn}
+              onChange={(e) => setAddForm((f) => ({ ...f, performedOn: e.target.value }))}
+            />
+          </div>
+        </div>
+        <div className="internal-actions">
+          <button type="submit" className="btn-secondary" disabled={adding}>
+            {adding ? "Recording…" : "Add billable work"}
+          </button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
+function WorkItem({
+  item,
+  onChanged,
+}: {
+  item: BillableWorkDTO;
+  onChanged: () => Promise<void>;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function patch(body: Record<string, unknown>) {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/internal/work/${encodeURIComponent(item.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? "Could not save.");
+        return;
+      }
+      await onChanged();
+    } catch {
+      setError("Could not save. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <li className="work-item">
+      <div className="work-row">
+        <span className="work-desc">{item.description}</span>
+        <span className="work-amount">{money(item.amount)}</span>
+        <select
+          aria-label={`Status of ${item.description}`}
+          value={item.status}
+          disabled={saving}
+          onChange={(e) => void patch({ status: e.target.value })}
+        >
+          {BILLABLE_STATUSES.map((s) => (
+            <option value={s} key={s}>{s}</option>
+          ))}
+        </select>
+      </div>
+      <p className="work-meta">
+        {item.performed_on ? `Performed ${item.performed_on}` : "Not performed yet"}
+        {item.notes ? ` · ${item.notes}` : ""}
+      </p>
+      {error && <p className="field-error show">{error}</p>}
+    </li>
   );
 }
 

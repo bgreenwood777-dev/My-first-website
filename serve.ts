@@ -48,7 +48,7 @@ for (let attempt = 1; ; attempt++) {
         const { pathname } = new URL(req.url);
         // The /internal dashboard is gated HERE, at the HTTP entry, so its
         // fail-closed 404/401 cannot depend on SSR page-render status handling:
-        // without INTERNAL_ENABLED + INTERNAL_ADMIN_PASSWORD it does not exist.
+        // without INTERNAL_ADMIN_PASSWORD it does not exist.
         if (pathname === "/internal" || pathname.startsWith("/api/internal")) {
           const access = checkInternalAccess(req);
           if (access === "disabled") return internalNotFoundResponse();
