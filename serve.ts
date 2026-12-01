@@ -9,6 +9,11 @@
 // with an already-running server. Every sandbox user has passwordless sudo, so
 // the takeover works across user boundaries.
 import handler from "./dist/server/server.js";
+import {
+  checkInternalAccess,
+  internalNotFoundResponse,
+  internalUnauthorizedResponse,
+} from "./src/server/internal";
 
 // Pinned, NOT read from the environment. The published preview URL
 // (<label>.<PUBLIC_SITE_DOMAIN>) is reverse-proxied to 0.0.0.0:3000 inside the
@@ -41,6 +46,14 @@ for (let attempt = 1; ; attempt++) {
       hostname: HOST,
       async fetch(req) {
         const { pathname } = new URL(req.url);
+        // The /internal dashboard is gated HERE, at the HTTP entry, so its
+        // fail-closed 404/401 cannot depend on SSR page-render status handling:
+        // without INTERNAL_ADMIN_PASSWORD it does not exist.
+        if (pathname === "/internal" || pathname.startsWith("/api/internal")) {
+          const access = checkInternalAccess(req);
+          if (access === "disabled") return internalNotFoundResponse();
+          if (access === "unauthorized") return internalUnauthorizedResponse();
+        }
         if (pathname !== "/") {
           const file = Bun.file(CLIENT_DIR + pathname);
           if (await file.exists()) return new Response(file);
