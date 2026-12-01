@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 
 import { Homepage } from "~/components/Homepage";
+import { formatPlanPrice } from "~/components/planStrings";
 import { checkInternalAccess } from "~/server/internal";
 import {
   BILLABLE_STATUSES,
@@ -555,7 +556,7 @@ function PlanForm({
     <form className="plan-form" onSubmit={save}>
       <h3>
         {PLAN_LABELS[plan.code as PlanCode] ?? plan.code} ·{" "}
-        <span className="plan-price">{money(plan.monthly_amount_cents)}/month</span>
+        <span className="plan-price">{formatPlanPrice(plan.monthly_amount_cents)}</span>
       </h3>
       <div className="field">
         <label htmlFor={`plan-${plan.code}-name`}>Name</label>
@@ -679,7 +680,8 @@ function CustomerCard({
     (e: { target: { value: string } }) => setForm((f) => ({ ...f, [field]: e.target.value }));
 
   // The plan selector always shows the chosen plan's price and written scope
-  // beside it, so price and promise are never separated.
+  // beside it, so price and promise are never separated. The strings are the
+  // same ones the public /plans page renders (~/components/planStrings).
   const selectedPlan = plans.find((p) => p.code === form.maintenancePlan) ?? null;
 
   function onPlanChange(value: string) {
@@ -897,7 +899,8 @@ function CustomerCard({
               {selectedPlan ? (
                 <div className="plan-info">
                   <p className="plan-info-price">
-                    <strong>{selectedPlan.name}</strong> — {money(selectedPlan.monthly_amount_cents)}/month
+                    <strong>{selectedPlan.name}</strong> —{" "}
+                    {formatPlanPrice(selectedPlan.monthly_amount_cents)}
                   </p>
                   <ul className="plan-bullets">
                     {selectedPlan.bullets.map((bullet) => (

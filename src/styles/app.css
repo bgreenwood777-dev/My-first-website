@@ -826,6 +826,50 @@ body:has(.pipeline) { background: #f2f6f9; }
 .rules-form h3 { margin: 0 0 10px; font-size: 0.95rem; }
 .plan-price { color: var(--muted); font-weight: 700; }
 
+/* ---- /plans — the public plans page ---- */
+.plans-main {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 26px 20px 44px;
+}
+.plans-kicker {
+  margin: 0 0 4px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.plans-head h1 { margin: 0 0 10px; font-size: 1.7rem; line-height: 1.2; }
+.plans-intro { margin: 0; max-width: 62ch; }
+.plan-cards {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  margin: 22px 0;
+}
+.plan-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-alt);
+  padding: 18px;
+  box-shadow: var(--shadow);
+}
+.plan-card-name { margin: 0 0 10px; font-size: 1.15rem; color: var(--primary); }
+.rules-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fff;
+  padding: 16px 18px;
+}
+.rules-card h2 { margin: 0 0 8px; font-size: 1.05rem; }
+.rules-list { margin: 0; padding-left: 18px; }
+.rules-list li { font-size: 0.92rem; line-height: 1.6; }
+.plans-demo-note { margin: 18px 0 0; font-size: 0.85rem; color: var(--muted); }
+@media (min-width: 640px) {
+  .plan-cards { grid-template-columns: repeat(3, 1fr); }
+}
+
 /* Billable work list. */
 .work-list { margin: 10px 0 14px; padding: 0; list-style: none; }
 .work-item {
